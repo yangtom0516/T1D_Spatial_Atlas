@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MAI-T1D · Data Traceability & Model Governance — Knowledge Graph</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body, #root { width: 100%; height: 100%; overflow: hidden; }
+  </style>
+  <!-- React 18 -->
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <!-- D3 v7 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+  <!-- Babel standalone for JSX -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel" data-type="module">
+    const { useEffect, useRef, useState } = React;
+
+    // ─── NODES ──────────────────────────────────────────────────────────────────
+    const NODES = [
+      {
+        id: "raw_hpap", label: "Raw HPAP\nData", type: "RawData",
+        detail: { "Data Modality": "scRNA-seq", "Donors": "HPAP-002 to HPAP-049 (subset)", "Cell Type": "Islet cells, Beta cells", "Tissue": "Pancreatic islet", "Platform": "10x Genomics Chromium", "Access": "Open (HPAP portal)" }
+      },
+      {
+        id: "qc_filtering", label: "QC &\nFiltering", type: "QC",
+        detail: { "Doublet Removal": "DoubletFinder", "Annotation": "Scanpy 1.9 cell-type re-labelling", "Min genes / cell": "200", "Max mitochondrial %": "< 20%", "Integration": "Harmony batch correction", "Script Hash": "sha256:1c2d3e…", "Run Date": "2025-10-14" }
+      },
+      {
+        id: "metadata_align", label: "Metadata\nAlignment", type: "Metadata",
+        detail: { "Donor ID Linkage": "HPAP donor ↔ clinical record", "Disease Duration": "T1D onset year & duration", "Antibody Profile": "GAD65, IA-2, ZnT8 serostatus", "Harmonisation": "OBO Foundry ontologies", "Output Format": "JSON-LD metadata sidecar" }
+      },
+      {
+        id: "ai_ready", label: "AI-Ready\nDataset v2.1", type: "AIReady",
+        detail: { "Tokenization": "Gene-token vocabulary (scGPT schema)", "HVGs Selected": "3,000 highly variable genes", "Dimensional Reduction": "PCA → UMAP (50 → 2 dims)", "Format": "AnnData .h5ad", "Version": "v2.1", "Cells (post-QC)": "72,400", "Checksum": "sha256:f6a7b8…" }
+      },
+      {
+        id: "dataset_card", label: "Dataset Card\n(scRNA v2.1)", type: "DatasetCard",
+        detail: { "Type": "Datasheet for Datasets", "Format": "JSON-LD (machine-readable)", "Fields": "Source, collection, biases, consent, intended use", "Linked dataset": "AI-Ready Dataset v2.1", "Author": "MAI-T1D Data Team", "Status": "Published", "Last updated": "2025-10-15" }
+      },
+      {
+        id: "model_training", label: "Model Training\n& Evaluation", type: "ModelTraining",
+        detail: { "Model": "scGPT-T1D v1 (Foundation Model)", "Train / Val Split": "80 / 20", "Architecture": "Transformer (scGPT, 70M params)", "Training Date": "2025-11-03", "GPU": "8 × A100 80GB — Compute Canada Cedar", "Framework": "PyTorch 2.1 + Lightning", "Script Hash": "sha256:e6f7a8…" }
+      },
+      {
+        id: "model_card", label: "Model Card\n(scGPT-T1D v1)", type: "ModelCard",
+        detail: { "Type": "Model Card", "Format": "JSON-LD (machine-readable)", "Fields": "Architecture, training data, eval metrics, limitations, intended use", "Linked model": "scGPT-T1D v1", "Author": "MAI-T1D ML Team", "Status": "Published", "Last updated": "2025-11-11" }
+      },
+      {
+        id: "registry", label: "Registry &\nVersion Tracking", type: "Registry",
+        detail: { "Dataset Version": "scRNA-v2.1", "Model Version": "scGPT-T1D-v1.0", "QC Pipeline": "qc-scrna-v2", "Storage": "github.com/mait1d/pipelines · GCS bucket", "Format": "JSON-LD provenance record", "Status": "Published" }
+      },
+    ];
+
+    // ─── EDGES ──────────────────────────────────────────────────────────────────
+    const EDGES = [
+      { source: "raw_hpap",       target: "qc_filtering",   label: "feeds into" },
+      { source: "qc_filtering",   target: "metadata_align", label: "feeds into" },
+      { source: "metadata_align", target: "ai_ready",       label: "feeds into" },
+      { source: "ai_ready",       target: "dataset_card",   label: "documentedBy" },
+      { source: "ai_ready",       target: "model_training", label: "feeds into" },
+      { source: "model_training", target: "model_card",     label: "documentedBy" },
+      { source: "model_card",     target: "dataset_card",   label: "linkedTo" },
+      { source: "model_training", target: "registry",       label: "feeds into" },
+      { source: "registry",       target: "raw_hpap",       label: "versionsBack" },
+    ];
+
+    // ─── IMPACT SCENARIOS ───────────────────────────────────────────────────────
+    const IMPACT_SCENARIOS = {
+      data_update: {
+        label: "📊 Dataset Revised",
+        desc: "AI-Ready Dataset v2.1 is updated (e.g. HPAP-002 beta cells re-annotated). Which downstream artifacts require re-evaluation?",
+        trigger: "ai_ready",
+        affected: new Set(["ai_ready", "dataset_card", "model_training", "model_card", "registry"]),
+        outdated:  new Set(["model_card", "registry"]),
+        notes: {
+          "dataset_card": "⚠️ Dataset Governance Card must be versioned to reflect new data",
+          "model_training": "🔄 Model must be retrained on the revised dataset",
+          "model_card": "❌ Model Governance Card is now outdated — re-evaluation required",
+          "registry": "❌ Provenance Registry must record new dataset + model version IDs",
+        }
+      },
+      arch_update: {
+        label: "🤖 Architecture Updated",
+        desc: "Model architecture changes (e.g. scGPT → scGPT-v2, new tokenizer). What governance records are invalidated?",
+        trigger: "model_training",
+        affected: new Set(["model_training", "model_card", "registry"]),
+        outdated:  new Set(["model_card", "registry"]),
+        notes: {
+          "model_card": "❌ Model Governance Card must be rewritten for the new architecture",
+          "registry": "❌ New model version ID must be registered in the provenance graph",
+          "dataset_card": "✅ Dataset Governance Card unaffected — data lineage is unchanged",
+        }
+      },
+    };
+
+    // ─── STYLES ─────────────────────────────────────────────────────────────────
+    const TYPE = {
+      RawData:      { bg: "#eff6ff", border: "#3b82f6", text: "#1e40af", badge: "#dbeafe", icon: "🧬", label: "Raw Biobank Data" },
+      QC:           { bg: "#f0fdf4", border: "#22c55e", text: "#15803d", badge: "#dcfce7", icon: "🔬", label: "QC & Preprocessing" },
+      Metadata:     { bg: "#fefce8", border: "#eab308", text: "#854d0e", badge: "#fef9c3", icon: "🗂️", label: "Clinical Metadata" },
+      AIReady:      { bg: "#ecfdf5", border: "#10b981", text: "#065f46", badge: "#d1fae5", icon: "⚙️", label: "AI-Ready Dataset" },
+      DatasetCard:  { bg: "#fefce8", border: "#f59e0b", text: "#92400e", badge: "#fef3c7", icon: "📋", label: "Dataset Governance Card" },
+      ModelTraining:{ bg: "#faf5ff", border: "#8b5cf6", text: "#5b21b6", badge: "#ede9fe", icon: "🤖", label: "Model Training Run" },
+      ModelCard:    { bg: "#fff1f2", border: "#f43f5e", text: "#9f1239", badge: "#ffe4e6", icon: "📄", label: "Model Governance Card" },
+      Registry:     { bg: "#f0f9ff", border: "#0ea5e9", text: "#0c4a6e", badge: "#e0f2fe", icon: "🛡️", label: "Provenance Registry" },
+    };
+
+    // ─── TYPE INFO ──────────────────────────────────────────────────────────────
+    const TYPE_INFO = {
+      RawData: {
+        description: "Unprocessed single-cell RNA-seq reads deposited on the HPAP portal by the University of Pennsylvania. Each donor contributes one or more islet cell suspensions profiled on the 10x Genomics Chromium platform.",
+        metrics: [
+          { key: "Donors in MAI-T1D",   val: "HPAP-002 → HPAP-049 (subset)" },
+          { key: "Cells per donor",      val: "~6,000 – 12,000 (raw)" },
+          { key: "Platform",             val: "10x Genomics Chromium v3" },
+          { key: "Read depth",           val: "~50,000 reads / cell" },
+          { key: "File format",          val: "FASTQ → CellRanger .h5" },
+          { key: "Access level",         val: "Open — no DUA required" },
+        ],
+        links: [
+          { label: "HPAP Data Portal", url: "https://hpap.pmacs.upenn.edu" },
+          { label: "PancDB (metadata)", url: "https://hpap.pmacs.upenn.edu/explore" },
+          { label: "10x Genomics Docs", url: "https://www.10xgenomics.com/support" },
+        ],
+        prov: "Entity (W3C PROV) — source artifact",
+      },
+      QC: {
+        description: "Quality control pipeline that removes low-quality cells, doublets, and ambient RNA contamination. Runs Scanpy for per-cell filtering and DoubletFinder for doublet detection, followed by Harmony for cross-donor batch correction.",
+        metrics: [
+          { key: "Tool",                 val: "Scanpy 1.9 + DoubletFinder" },
+          { key: "Min genes / cell",     val: "200" },
+          { key: "Max mitochondrial %",  val: "< 20 %" },
+          { key: "Doublet detection",    val: "DoubletFinder (pK auto-tuned)" },
+          { key: "Batch correction",     val: "Harmony (donor-level)" },
+          { key: "Cells removed (~)",    val: "~14 % of raw" },
+          { key: "Script hash",          val: "sha256:1c2d3e…" },
+        ],
+        links: [
+          { label: "Scanpy docs",        url: "https://scanpy.readthedocs.io" },
+          { label: "DoubletFinder paper",url: "https://doi.org/10.1016/j.cels.2019.03.003" },
+          { label: "Harmony paper",      url: "https://doi.org/10.1038/s41592-019-0619-0" },
+          { label: "Pipeline — GitHub",  url: "https://github.com/mait1d/pipelines/qc-scrna" },
+        ],
+        prov: "Activity (W3C PROV) — transformation step",
+      },
+      Metadata: {
+        description: "Links each HPAP donor to their clinical phenotype record: T1D disease duration, autoantibody serostatus (GAD65, IA-2, ZnT8), and HbA1c. Ontology terms are harmonised to OBO Foundry standards and serialised as a JSON-LD sidecar alongside each AnnData file.",
+        metrics: [
+          { key: "Donor fields linked",  val: "Donor ID, disease stage, HbA1c, AAb" },
+          { key: "Autoantibodies",       val: "GAD65, IA-2, ZnT8 (serostatus)" },
+          { key: "Ontology standard",    val: "OBO Foundry (CL, MONDO, UBERON)" },
+          { key: "Output format",        val: "JSON-LD metadata sidecar" },
+          { key: "Missing value rate",   val: "< 5 % across clinical fields" },
+        ],
+        links: [
+          { label: "OBO Foundry",        url: "https://obofoundry.org" },
+          { label: "HPAP Clinical Data", url: "https://hpap.pmacs.upenn.edu/explore" },
+          { label: "Metadata schema — GitHub", url: "https://github.com/mait1d/metadata-schema" },
+        ],
+        prov: "Activity (W3C PROV) — annotation step",
+      },
+      AIReady: {
+        description: "Final analysis-ready AnnData object (.h5ad) containing 72,400 post-QC pancreatic islet cells from 10 HPAP donors. Gene expression is normalised with scran and log-transformed; 3,000 highly variable genes are retained for downstream modelling.",
+        metrics: [
+          { key: "Cells (post-QC)",      val: "72,400" },
+          { key: "Donors",               val: "10 (HPAP-002 + 9 others)" },
+          { key: "Genes retained (HVG)", val: "3,000" },
+          { key: "Normalisation",        val: "scran + log1p" },
+          { key: "Dim. reduction",       val: "PCA (50 PC) → UMAP (2D)" },
+          { key: "Tokenization schema",  val: "scGPT gene-token vocabulary" },
+          { key: "Format",               val: "AnnData .h5ad  v2.1" },
+          { key: "Checksum",             val: "sha256:f6a7b8…" },
+        ],
+        links: [
+          { label: "AnnData format docs",url: "https://anndata.readthedocs.io" },
+          { label: "scran normalisation",url: "https://doi.org/10.1186/s13059-016-0947-7" },
+          { label: "Dataset — GCS bucket",url: "https://console.cloud.google.com" },
+          { label: "Dataset — GitHub",   url: "https://github.com/mait1d/datasets" },
+        ],
+        prov: "Entity (W3C PROV) — processed dataset",
+      },
+      DatasetCard: {
+        description: "Machine-readable Datasheet for Datasets (Gebru et al. 2021) serialised as JSON-LD. Documents the dataset's provenance, known biases, consent status, and intended uses. Critically, it is linked to the Model Card via a PROV 'linkedTo' edge — the missing link that enables automated impact analysis.",
+        metrics: [
+          { key: "Standard",             val: "Datasheet for Datasets (CACM 2021)" },
+          { key: "Format",               val: "JSON-LD (machine-readable)" },
+          { key: "Sections",             val: "Motivation, Composition, Collection, Preprocessing, Uses, Distribution, Maintenance" },
+          { key: "Linked dataset",       val: "AI-Ready Dataset v2.1" },
+          { key: "Linked model card",    val: "scGPT-T1D v1 (via linkedTo)" },
+          { key: "Status",               val: "Published 2025-10-15" },
+        ],
+        links: [
+          { label: "Datasheets paper (CACM)", url: "https://doi.org/10.1145/3458723" },
+          { label: "Dataset Card — GitHub",   url: "https://github.com/mait1d/governance/dataset-cards" },
+          { label: "JSON-LD spec",            url: "https://json-ld.org" },
+        ],
+        prov: "Entity (W3C PROV) — governance document",
+      },
+      ModelTraining: {
+        description: "Pre-training run of scGPT-T1D v1, a 70M-parameter transformer foundation model trained on 72,400 pancreatic islet cells. The model learns gene–gene relationships via masked gene modelling, producing cell embeddings usable for downstream fine-tuning tasks.",
+        metrics: [
+          { key: "Architecture",         val: "Transformer — scGPT (70 M params)" },
+          { key: "Training objective",   val: "Masked gene modelling" },
+          { key: "Epochs",               val: "100" },
+          { key: "Batch size",           val: "512" },
+          { key: "Train / Val split",    val: "80 / 20" },
+          { key: "GPU environment",      val: "8 × A100 80 GB — Compute Canada Cedar" },
+          { key: "Framework",            val: "PyTorch 2.1 + Lightning" },
+          { key: "Training date",        val: "2025-11-03" },
+          { key: "Script hash",          val: "sha256:e6f7a8…" },
+        ],
+        links: [
+          { label: "scGPT paper",        url: "https://doi.org/10.1038/s41592-024-02201-0" },
+          { label: "Training script — GitHub", url: "https://github.com/mait1d/pipelines/scfm-pretrain" },
+          { label: "Compute Canada Cedar", url: "https://docs.alliancecan.ca/wiki/Cedar" },
+        ],
+        prov: "Activity (W3C PROV) — training run",
+      },
+      ModelCard: {
+        description: "Machine-readable Model Card (Mitchell et al. 2019) serialised as JSON-LD. Documents the model's architecture, training data, evaluation metrics, known limitations, and intended deployment context. Linked back to the Dataset Card — closing the governance loop between data and model.",
+        metrics: [
+          { key: "Standard",             val: "Model Card (FAccT 2019)" },
+          { key: "Format",               val: "JSON-LD (machine-readable)" },
+          { key: "Sections",             val: "Model details, Intended use, Metrics, Eval data, Caveats, Recommendations" },
+          { key: "Linked model",         val: "scGPT-T1D v1" },
+          { key: "Linked dataset card",  val: "scRNA v2.1 (via linkedTo)" },
+          { key: "Cell-type F1 (macro)", val: "0.93" },
+          { key: "Status",               val: "Published 2025-11-11" },
+        ],
+        links: [
+          { label: "Model Cards paper (FAccT)", url: "https://doi.org/10.1145/3287560.3287596" },
+          { label: "Model Card — GitHub",       url: "https://github.com/mait1d/governance/model-cards" },
+          { label: "JSON-LD spec",              url: "https://json-ld.org" },
+        ],
+        prov: "Entity (W3C PROV) — governance document",
+      },
+      Registry: {
+        description: "Central version registry that records every released dataset and model version with a unique ID, checksum, and pointer to its provenance record. Backed by a Git repository and a GCS bucket; enables automated impact analysis via the Neo4j knowledge graph.",
+        metrics: [
+          { key: "Dataset version",      val: "scRNA-v2.1" },
+          { key: "Model version",        val: "scGPT-T1D-v1.0" },
+          { key: "QC pipeline version",  val: "qc-scrna-v2" },
+          { key: "Storage backend",      val: "GCS bucket + GitHub releases" },
+          { key: "Record format",        val: "JSON-LD provenance record" },
+          { key: "Graph backend",        val: "Neo4j (W3C PROV schema)" },
+          { key: "Status",               val: "Published" },
+        ],
+        links: [
+          { label: "Pipeline registry — GitHub",  url: "https://github.com/mait1d/pipelines" },
+          { label: "Provenance records — GitHub", url: "https://github.com/mait1d/governance" },
+          { label: "Neo4j PROV schema",           url: "https://neo4j.com" },
+          { label: "W3C PROV standard",           url: "https://www.w3.org/TR/prov-overview/" },
+        ],
+        prov: "Entity (W3C PROV) — registry artifact",
+      },
+    };
+
+    const EDGE_STYLE = {
+      "feeds into":   { color: "#3b82f6", dash: "none",  width: 1.8 },
+      "documentedBy": { color: "#f59e0b", dash: "5,3",   width: 1.6 },
+      "linkedTo":     { color: "#f43f5e", dash: "8,3",   width: 2.2 },
+      "versionsBack": { color: "#0ea5e9", dash: "6,3",   width: 1.6 },
+    };
+
+    const EDGE_LEGEND = [
+      { key: "feeds into",   label: "feeds into" },
+      { key: "documentedBy", label: "documentedBy" },
+      { key: "linkedTo",     label: "linkedTo  ← missing link" },
+      { key: "versionsBack", label: "versionsBack" },
+    ];
+
+    const NW = 130, NH = 58;
+
+    // ─── STORY STEPS ────────────────────────────────────────────────────────────
+    const STORY_STEPS = [
+      { id: "s_raw",      nodeId: "raw_hpap",       edge: null,                              highlight: false },
+      { id: "s_qc",       nodeId: "qc_filtering",   edge: { label: "feeds into", color: "#3b82f6" }, highlight: false },
+      { id: "s_meta",     nodeId: "metadata_align", edge: { label: "feeds into", color: "#3b82f6" }, highlight: false },
+      { id: "s_ai",       nodeId: "ai_ready",       edge: { label: "feeds into", color: "#3b82f6" }, highlight: false },
+      { id: "s_dc",       nodeId: "dataset_card",   edge: { label: "documentedBy", color: "#f59e0b" }, branch: true, branchLabel: "documents the dataset →" },
+      { id: "s_train",    nodeId: "model_training", edge: { label: "feeds into", color: "#3b82f6" }, highlight: false },
+      { id: "s_mc",       nodeId: "model_card",     edge: { label: "documentedBy", color: "#f59e0b" }, branch: true, branchLabel: "documents the model →" },
+      { id: "s_link",     nodeId: null,             edge: null, isAnnotation: true },
+      { id: "s_reg",      nodeId: "registry",       edge: { label: "feeds into", color: "#3b82f6" }, highlight: false },
+    ];
+
+    // ─── STORY VIEW ─────────────────────────────────────────────────────────────
+    function StoryView({ onSelectStep }) {
+      const [activeStep, setActiveStep] = useState(null);
+
+      const handleClick = (step) => {
+        if (step.isAnnotation) return;
+        const next = activeStep?.id === step.id ? null : step;
+        setActiveStep(next);
+        const node = NODES.find(n => n.id === step.nodeId);
+        onSelectStep(node ? { ...node, ...step } : null);
+      };
+
+      return (
+        <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", alignItems: "center", padding: "28px 24px 40px", background: "#f8fafc" }}>
+          <div style={{ textAlign: "center", marginBottom: 28, maxWidth: 560 }}>
+            <div style={{ fontSize: 11, fontFamily: "monospace", color: "#94a3b8", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: 6 }}>HPAP scRNA-seq · Data Traceability Pipeline</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: "#0f172a", fontFamily: "Georgia, serif", marginBottom: 5 }}>From Raw Biobank Data to scGPT-T1D Foundation Model</div>
+            <div style={{ fontSize: 11, color: "#64748b", fontStyle: "italic", fontFamily: "Georgia, serif" }}>Click any step to inspect its provenance properties</div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%", maxWidth: 500 }}>
+            {STORY_STEPS.map((step, i) => {
+              const node = NODES.find(n => n.id === step.nodeId);
+              const t = node ? TYPE[node.type] : null;
+              const isActive = activeStep?.id === step.id;
+
+              if (step.isAnnotation) {
+                return (
+                  <div key={step.id} style={{ width: "90%", margin: "6px 0 6px auto", padding: "10px 14px", borderRadius: 8, background: "#fff1f2", border: "2px dashed #f43f5e", display: "flex", alignItems: "flex-start", gap: 10 }}>
+                    <span style={{ fontSize: 18, flexShrink: 0 }}>🔗</span>
+                    <div>
+                      <div style={{ fontSize: 10.5, fontWeight: 700, color: "#9f1239", marginBottom: 3 }}>
+                        The Governance Bridge: <span style={{ fontStyle: "italic" }}>linkedTo</span>
+                      </div>
+                      <div style={{ fontSize: 10, color: "#be123c", lineHeight: 1.6 }}>
+                        Model Governance Card links back to Dataset Governance Card — enabling machine-queryable traceability: <em>"Which dataset trained this model?"</em> and <em>"Which models used this dataset?"</em>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (step.branch && node && t) {
+                return (
+                  <div key={step.id} style={{ width: "100%", display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 0, marginTop: 4, marginBottom: 4 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 0 }}>
+                      <div style={{ width: 36, height: 1.5, background: step.edge.color, opacity: 0.45 }} />
+                      <span style={{ fontSize: 8.5, fontStyle: "italic", color: step.edge.color, margin: "0 5px", opacity: 0.85, whiteSpace: "nowrap" }}>{step.edge.label}</span>
+                      <div style={{ width: 12, height: 1.5, background: step.edge.color, opacity: 0.45 }} />
+                      <div style={{ width: 0, height: 0, borderTop: "5px solid transparent", borderBottom: "5px solid transparent", borderLeft: `7px solid ${step.edge.color}`, opacity: 0.7 }} />
+                    </div>
+                    <div onClick={() => handleClick(step)}
+                      style={{ width: "62%", padding: "10px 14px", borderRadius: 8, cursor: "pointer",
+                        background: isActive ? t.bg : "#fff",
+                        border: `${isActive ? 2.5 : 1.5}px solid ${isActive ? t.border : "#e2e8f0"}`,
+                        boxShadow: isActive ? `0 3px 12px ${t.border}28` : "0 1px 3px #00000010",
+                        transition: "all 0.15s", display: "flex", alignItems: "center", gap: 10 }}>
+                      <span style={{ fontSize: 20, flexShrink: 0 }}>{t.icon}</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.09em", textTransform: "uppercase", color: t.text, marginBottom: 1 }}>{t.label}</div>
+                        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#0f172a", fontFamily: "Georgia, serif" }}>{node.label.replace("\n", " ")}</div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (!node || !t) return null;
+              const stepNum = STORY_STEPS.filter((s, idx) => idx <= i && !s.branch && !s.isAnnotation).length;
+
+              return (
+                <div key={step.id} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%" }}>
+                  {step.edge && !step.branch && (
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                      <div style={{ width: 2, height: 16, background: step.edge.color, opacity: 0.45 }} />
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, margin: "2px 0" }}>
+                        <div style={{ width: 28, height: 1.5, background: step.edge.color, opacity: 0.35 }} />
+                        <span style={{ fontSize: 8.5, fontFamily: "Georgia, serif", fontStyle: "italic", color: step.edge.color, opacity: 0.85 }}>{step.edge.label}</span>
+                        <div style={{ width: 28, height: 1.5, background: step.edge.color, opacity: 0.35 }} />
+                      </div>
+                      <div style={{ width: 0, height: 0, borderLeft: "6px solid transparent", borderRight: "6px solid transparent", borderTop: `7px solid ${step.edge.color}`, opacity: 0.65 }} />
+                    </div>
+                  )}
+                  <div onClick={() => handleClick(step)}
+                    style={{ width: "100%", padding: "12px 16px", borderRadius: 10, cursor: "pointer",
+                      background: isActive ? t.bg : "#fff",
+                      border: `${isActive ? 2.5 : 1.5}px solid ${isActive ? t.border : "#e2e8f0"}`,
+                      boxShadow: isActive ? `0 4px 16px ${t.border}28` : "0 1px 4px #00000010",
+                      transition: "all 0.15s", display: "flex", alignItems: "center", gap: 12 }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3, flexShrink: 0 }}>
+                      <div style={{ width: 28, height: 28, borderRadius: "50%", background: t.bg, border: `2px solid ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14 }}>{t.icon}</div>
+                      <div style={{ fontSize: 8.5, fontFamily: "monospace", color: "#94a3b8", fontWeight: 700 }}>{String(stepNum).padStart(2,"0")}</div>
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.09em", textTransform: "uppercase", color: t.text, marginBottom: 2 }}>{t.label}</div>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a", fontFamily: "Georgia, serif" }}>{node.label.replace("\n", " ")}</div>
+                    </div>
+                    <div style={{ flexShrink: 0, padding: "2px 7px", borderRadius: 4, background: t.bg, border: `1px solid ${t.border}`, fontSize: 8.5, color: t.text, fontFamily: "monospace" }}>{node.type}</div>
+                  </div>
+                </div>
+              );
+            })}
+
+            <div style={{ marginTop: 14, padding: "10px 16px", borderRadius: 8, background: "#faf5ff", border: "1.5px dashed #8b5cf6", width: "100%", textAlign: "center" }}>
+              <div style={{ fontSize: 9.5, fontFamily: "monospace", color: "#8b5cf6", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 6 }}>Downstream outputs</div>
+              <div style={{ display: "flex", justifyContent: "center", gap: 10 }}>
+                {[["🎯","Cell-type Classifier","β-cell identification"],["🎯","Islet Deconvolution","Bulk RNA → cell fractions"]].map(([ico,name,desc]) => (
+                  <div key={name} style={{ padding: "6px 12px", borderRadius: 6, background: "#fff7ed", border: "1px solid #f97316" }}>
+                    <div style={{ fontSize: 12 }}>{ico}</div>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: "#9a3412" }}>{name}</div>
+                    <div style={{ fontSize: 9, color: "#c2410c", fontStyle: "italic" }}>{desc}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── IMPACT VIEW ────────────────────────────────────────────────────────────
+    function ImpactView() {
+      const [scenario, setScenario] = useState("data_update");
+      const sc = IMPACT_SCENARIOS[scenario];
+
+      const allSteps = [
+        { nodeId: "raw_hpap" },
+        { nodeId: "qc_filtering" },
+        { nodeId: "metadata_align" },
+        { nodeId: "ai_ready" },
+        { nodeId: "dataset_card", branch: true },
+        { nodeId: "model_training" },
+        { nodeId: "model_card", branch: true },
+        { nodeId: "registry" },
+      ];
+
+      return (
+        <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", alignItems: "center", padding: "28px 24px 40px", background: "#f8fafc" }}>
+          <div style={{ textAlign: "center", marginBottom: 24, maxWidth: 560 }}>
+            <div style={{ fontSize: 11, fontFamily: "monospace", color: "#94a3b8", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: 6 }}>Governance Impact Analysis</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: "#0f172a", fontFamily: "Georgia, serif", marginBottom: 5 }}>What requires re-evaluation when something changes?</div>
+            <div style={{ fontSize: 11, color: "#64748b", fontStyle: "italic" }}>Select an update scenario to trace downstream governance obligations</div>
+          </div>
+
+          <div style={{ display: "flex", gap: 10, marginBottom: 24, width: "100%", maxWidth: 500 }}>
+            {Object.entries(IMPACT_SCENARIOS).map(([key, s]) => (
+              <button key={key} onClick={() => setScenario(key)}
+                style={{ flex: 1, padding: "10px 14px", borderRadius: 8, cursor: "pointer", fontFamily: "Georgia, serif",
+                  border: `2px solid ${scenario === key ? "#f43f5e" : "#e2e8f0"}`,
+                  background: scenario === key ? "#fff1f2" : "#fff",
+                  color: scenario === key ? "#9f1239" : "#475569",
+                  fontSize: 11, fontWeight: scenario === key ? 700 : 400,
+                  boxShadow: scenario === key ? "0 2px 8px #f43f5e22" : "0 1px 3px #0000000a",
+                  transition: "all 0.15s", textAlign: "left" }}>
+                <div style={{ fontSize: 13, marginBottom: 3 }}>{s.label}</div>
+                <div style={{ fontSize: 9.5, fontStyle: "italic", color: scenario === key ? "#be123c" : "#94a3b8", lineHeight: 1.4 }}>
+                  {key === "data_update" ? "Dataset revised" : "Architecture changed"}
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <div style={{ width: "100%", maxWidth: 500, padding: "10px 14px", borderRadius: 8, background: "#fffbeb", border: "1px solid #fcd34d", marginBottom: 20, fontSize: 11, color: "#78350f", lineHeight: 1.6 }}>
+            <strong>Trigger: </strong>{sc.desc}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%", maxWidth: 500 }}>
+            {allSteps.map((step, i) => {
+              const node = NODES.find(n => n.id === step.nodeId);
+              if (!node) return null;
+              const t = TYPE[node.type];
+              const isAffected = sc.affected.has(node.id);
+              const isOutdated  = sc.outdated.has(node.id);
+              const isTrigger   = sc.trigger === node.id;
+              const note = sc.notes[node.id];
+
+              const borderColor = isTrigger ? "#f59e0b" : isOutdated ? "#f43f5e" : isAffected ? "#f97316" : "#e2e8f0";
+              const bgColor     = isTrigger ? "#fffbeb" : isOutdated ? "#fff1f2" : isAffected ? "#fff7ed" : "#fff";
+              const opacity     = isAffected || isTrigger ? 1 : 0.4;
+
+              const prevNode = allSteps[i - 1] ? NODES.find(n => n.id === allSteps[i-1].nodeId) : null;
+              const prevAffected = prevNode && sc.affected.has(prevNode.id);
+
+              return (
+                <div key={step.nodeId} style={{ display: "flex", flexDirection: "column", alignItems: step.branch ? "flex-end" : "center", width: "100%", opacity }}>
+                  {i > 0 && !step.branch && (
+                    <div style={{ width: 2, height: 14, background: prevAffected ? "#f97316" : "#cbd5e1", margin: "3px 0", opacity: prevAffected ? 1 : 0.4 }} />
+                  )}
+                  {step.branch && (
+                    <div style={{ alignSelf: "flex-end", marginRight: "2%", display: "flex", alignItems: "center", gap: 4 }}>
+                      <div style={{ width: 40, height: 1.5, background: isAffected ? "#f59e0b" : "#e2e8f0" }} />
+                      <div style={{ width: 0, height: 0, borderTop: "5px solid transparent", borderBottom: "5px solid transparent", borderLeft: `7px solid ${isAffected ? "#f59e0b" : "#e2e8f0"}` }} />
+                    </div>
+                  )}
+
+                  <div style={{ width: step.branch ? "62%" : "100%", padding: "10px 14px", borderRadius: 9,
+                    background: bgColor, border: `2px solid ${borderColor}`,
+                    boxShadow: (isTrigger || isOutdated) ? `0 3px 12px ${borderColor}33` : "0 1px 3px #0000000a",
+                    transition: "all 0.2s" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <span style={{ fontSize: 18, flexShrink: 0 }}>{t.icon}</span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.09em", textTransform: "uppercase", color: t.text, marginBottom: 1 }}>{t.label}</div>
+                        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#0f172a", fontFamily: "Georgia, serif" }}>{node.label.replace("\n", " ")}</div>
+                      </div>
+                      {isTrigger && <span style={{ fontSize: 9.5, padding: "2px 8px", borderRadius: 4, background: "#fef3c7", border: "1px solid #f59e0b", color: "#92400e", fontWeight: 700, flexShrink: 0 }}>TRIGGER</span>}
+                      {isOutdated && !isTrigger && <span style={{ fontSize: 9.5, padding: "2px 8px", borderRadius: 4, background: "#ffe4e6", border: "1px solid #f43f5e", color: "#9f1239", fontWeight: 700, flexShrink: 0 }}>OUTDATED</span>}
+                      {isAffected && !isOutdated && !isTrigger && <span style={{ fontSize: 9.5, padding: "2px 8px", borderRadius: 4, background: "#ffedd5", border: "1px solid #f97316", color: "#9a3412", fontWeight: 700, flexShrink: 0 }}>AFFECTED</span>}
+                      {!isAffected && !isTrigger && <span style={{ fontSize: 9.5, padding: "2px 8px", borderRadius: 4, background: "#f0fdf4", border: "1px solid #86efac", color: "#166534", fontWeight: 700, flexShrink: 0 }}>✓ OK</span>}
+                    </div>
+                    {note && (
+                      <div style={{ marginTop: 6, padding: "5px 9px", background: "rgba(0,0,0,0.04)", borderRadius: 5, fontSize: 10, color: "#374151", lineHeight: 1.5, borderLeft: `3px solid ${borderColor}` }}>
+                        {note}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div style={{ marginTop: 20, width: "100%", maxWidth: 500, padding: "12px 16px", borderRadius: 8, background: "#fff", border: "1px solid #e2e8f0" }}>
+            <div style={{ fontSize: 9.5, fontWeight: 700, color: "#94a3b8", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Summary</div>
+            <div style={{ display: "flex", gap: 8 }}>
+              {[
+                { label: "Nodes affected", val: sc.affected.size, color: "#f97316", bg: "#fff7ed" },
+                { label: "Outdated / re-eval",val: sc.outdated.size, color: "#f43f5e", bg: "#fff1f2" },
+                { label: "Nodes safe", val: NODES.length - sc.affected.size, color: "#10b981", bg: "#ecfdf5" },
+              ].map(({ label, val, color, bg }) => (
+                <div key={label} style={{ flex: 1, padding: "8px 10px", borderRadius: 6, background: bg, border: `1px solid ${color}44`, textAlign: "center" }}>
+                  <div style={{ fontSize: 20, fontWeight: 700, color, fontFamily: "Georgia, serif" }}>{val}</div>
+                  <div style={{ fontSize: 9.5, color: "#64748b" }}>{label}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── MAIN APP ───────────────────────────────────────────────────────────────
+    function App() {
+      const svgRef   = useRef(null);
+      const wrapRef  = useRef(null);
+      const [size, setSize]         = useState({ w: 800, h: 600 });
+      const [selected, setSelected] = useState(null);
+      const [storySelected, setStorySelected] = useState(null);
+      const [typeSelected, setTypeSelected]   = useState(null);
+      const [mode, setMode]         = useState("story");
+      const [activeFilter, setActiveFilter] = useState(null);
+
+      useEffect(() => {
+        if (!wrapRef.current) return;
+        const obs = new ResizeObserver(entries => {
+          const { width, height } = entries[0].contentRect;
+          setSize({ w: width, h: height });
+        });
+        obs.observe(wrapRef.current);
+        return () => obs.disconnect();
+      }, []);
+
+      useEffect(() => {
+        if (mode !== "full" || !svgRef.current) return;
+        const { w, h } = size;
+        const svg = d3.select(svgRef.current);
+        svg.selectAll("*").remove();
+
+        const defs = svg.append("defs");
+        const pat = defs.append("pattern").attr("id","grid").attr("width",30).attr("height",30).attr("patternUnits","userSpaceOnUse");
+        pat.append("path").attr("d","M 30 0 L 0 0 0 30").attr("fill","none").attr("stroke","#e2e8f0").attr("stroke-width",0.5);
+        defs.append("filter").attr("id","shadow").attr("x","-20%").attr("y","-20%").attr("width","140%").attr("height","140%")
+          .call(f => f.append("feDropShadow").attr("dx",0).attr("dy",2).attr("stdDeviation",3).attr("flood-color","#00000018"));
+        defs.append("filter").attr("id","glow").attr("x","-30%").attr("y","-30%").attr("width","160%").attr("height","160%")
+          .call(f => f.append("feDropShadow").attr("dx",0).attr("dy",0).attr("stdDeviation",6).attr("flood-color","#3b82f660"));
+        Object.entries(EDGE_STYLE).forEach(([key, val]) => {
+          defs.append("marker").attr("id",`arrow-${key.replace(/\s/g,"_")}`).attr("viewBox","0 -5 10 10").attr("refX",10).attr("refY",0).attr("markerWidth",6).attr("markerHeight",6).attr("orient","auto")
+            .append("path").attr("d","M0,-5L10,0L0,5").attr("fill",val.color).attr("opacity",0.8);
+        });
+
+        svg.insert("rect",":first-child").attr("width","100%").attr("height","100%").attr("fill","#f8fafc").lower();
+        svg.insert("rect",":nth-child(2)").attr("width","100%").attr("height","100%").attr("fill","url(#grid)").lower();
+
+        const nodes = NODES.map(n => ({ ...n }));
+        const edges = EDGES.map(e => ({ ...e }));
+
+        const sim = d3.forceSimulation(nodes)
+          .force("link", d3.forceLink(edges).id(d=>d.id).distance(d => ["documentedBy","linkedTo"].includes(d.label) ? 100 : 190).strength(0.5))
+          .force("charge", d3.forceManyBody().strength(-550))
+          .force("center", d3.forceCenter(w/2, h/2))
+          .force("collision", d3.forceCollide(85));
+
+        const g = svg.append("g");
+        svg.call(d3.zoom().scaleExtent([0.3,3]).on("zoom", e => g.attr("transform", e.transform)));
+
+        const edgeG = g.append("g").selectAll(".edge-g").data(edges).enter().append("g").attr("class","edge-g");
+        edgeG.append("line")
+          .attr("stroke", d => EDGE_STYLE[d.label]?.color || "#aaa")
+          .attr("stroke-width", d => EDGE_STYLE[d.label]?.width || 1.8)
+          .attr("stroke-opacity", 0.6)
+          .attr("stroke-dasharray", d => EDGE_STYLE[d.label]?.dash === "none" ? null : EDGE_STYLE[d.label]?.dash)
+          .attr("marker-end", d => `url(#arrow-${d.label.replace(/\s/g,"_")})`);
+        const lblBg  = edgeG.append("rect").attr("fill","#f8fafc").attr("rx",3).attr("opacity",0.92).attr("stroke-width",0.5).attr("stroke", d => EDGE_STYLE[d.label]?.color || "#aaa");
+        const lblTxt = edgeG.append("text").attr("text-anchor","middle").attr("font-size",8.5).attr("font-family","Georgia, serif").attr("font-style","italic").attr("fill", d => EDGE_STYLE[d.label]?.color || "#aaa").attr("opacity",0.9).text(d => d.label);
+
+        const nodeEl = g.append("g").selectAll(".node-g").data(nodes).enter().append("g").attr("class","node-g").style("cursor","pointer")
+          .call(d3.drag()
+            .on("start",(e,d)=>{ if(!e.active) sim.alphaTarget(0.3).restart(); d.fx=d.x; d.fy=d.y; })
+            .on("drag", (e,d)=>{ d.fx=e.x; d.fy=e.y; })
+            .on("end",  (e,d)=>{ if(!e.active) sim.alphaTarget(0); d.fx=null; d.fy=null; }))
+          .on("click",(e,d)=>{ e.stopPropagation(); setSelected(d); });
+
+        nodeEl.append("rect").attr("x",-NW/2).attr("y",-NH/2).attr("width",NW).attr("height",NH).attr("rx",8)
+          .attr("fill", d => TYPE[d.type].bg).attr("stroke", d => TYPE[d.type].border).attr("stroke-width",1.8).attr("filter","url(#shadow)");
+        nodeEl.append("rect").attr("x",-NW/2).attr("y",-NH/2).attr("width",NW).attr("height",5).attr("rx",8).attr("fill", d => TYPE[d.type].border);
+        nodeEl.append("rect").attr("x",-NW/2).attr("y",-NH/2+3).attr("width",NW).attr("height",2).attr("fill", d => TYPE[d.type].border);
+        nodeEl.append("text").attr("text-anchor","middle").attr("y",-9).attr("font-size",14).attr("pointer-events","none").text(d => TYPE[d.type].icon);
+        nodeEl.each(function(d) {
+          const parts = d.label.split("\n");
+          const t = d3.select(this).append("text").attr("text-anchor","middle").attr("font-size",9.5).attr("font-weight","700").attr("font-family","Georgia, serif").attr("fill", TYPE[d.type].text).attr("pointer-events","none");
+          parts.forEach((line,i) => t.append("tspan").attr("x",0).attr("dy", i===0 ? 9 : 12).text(line));
+        });
+
+        sim.on("tick", () => {
+          edgeG.select("line").attr("x1",d=>d.source.x).attr("y1",d=>d.source.y).attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);
+          lblTxt.attr("x",d=>(d.source.x+d.target.x)/2).attr("y",d=>(d.source.y+d.target.y)/2);
+          lblTxt.each(function() { try { const bb=this.getBBox(); d3.select(this.previousSibling).attr("x",bb.x-3).attr("y",bb.y-2).attr("width",bb.width+6).attr("height",bb.height+4); } catch(_){} });
+          nodeEl.attr("transform", d => `translate(${d.x},${d.y})`);
+        });
+        svg.on("click", () => setSelected(null));
+        return () => sim.stop();
+      }, [size, mode]);
+
+      useEffect(() => {
+        if (!svgRef.current || mode !== "full") return;
+        const svg = d3.select(svgRef.current);
+        svg.selectAll(".node-g").attr("opacity", d => activeFilter ? (d.type===activeFilter ? 1 : 0.12) : 1);
+        svg.selectAll(".edge-g").attr("opacity", activeFilter ? 0.08 : 0.9);
+        svg.selectAll(".node-g rect:first-child")
+          .attr("stroke-width", d => selected?.id===d.id ? 3 : 1.8)
+          .attr("filter", d => selected?.id===d.id ? "url(#glow)" : "url(#shadow)");
+      }, [selected, activeFilter, mode]);
+
+      const detailData   = mode==="story" ? storySelected : (selected || null);
+      const connEdges    = selected && mode==="full" ? EDGES.filter(e=>e.source===selected.id||e.target===selected.id) : [];
+
+      const modeButtons = [
+        { id:"story",  label:"📖 Data Pipeline" },
+        { id:"impact", label:"⚡ Governance Impact" },
+        { id:"full",   label:"🕸 Provenance Graph" },
+      ];
+
+      return (
+        <div style={{ display:"flex", height:"100vh", background:"#f1f5f9", fontFamily:"Georgia,'Times New Roman',serif", color:"#1e293b", overflow:"hidden" }}>
+
+          {mode==="full" && (
+            <div style={{ width:190, borderRight:"1px solid #cbd5e1", background:"#fff", display:"flex", flexDirection:"column", flexShrink:0, overflowY:"auto" }}>
+              <div style={{ padding:"14px 14px 10px", borderBottom:"1px solid #e2e8f0" }}>
+                <div style={{ fontSize:9.5, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:9 }}>Provenance Node Types</div>
+                {Object.entries(TYPE).map(([t,s]) => (
+                  <div key={t} onClick={()=>{ const next = activeFilter===t?null:t; setActiveFilter(next); setTypeSelected(next); setSelected(null); }}
+                    style={{ display:"flex", alignItems:"center", gap:7, padding:"4px 6px", borderRadius:5, cursor:"pointer", marginBottom:1, background:activeFilter===t?s.badge:"transparent", border:activeFilter===t?`1px solid ${s.border}`:"1px solid transparent" }}>
+                    <div style={{ width:10, height:10, borderRadius:2, background:s.bg, border:`2px solid ${s.border}`, flexShrink:0 }} />
+                    <span style={{ fontSize:10.5, color:"#374151" }}>{s.label}</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{ padding:"12px 14px 10px" }}>
+                <div style={{ fontSize:9.5, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:9 }}>PROV Relations</div>
+                {EDGE_LEGEND.map(({key,label}) => (
+                  <div key={key} style={{ display:"flex", alignItems:"center", gap:7, padding:"3px 0" }}>
+                    <svg width="22" height="10" style={{ flexShrink:0 }}>
+                      <line x1="0" y1="5" x2="14" y2="5" stroke={EDGE_STYLE[key].color} strokeWidth="1.5" strokeDasharray={EDGE_STYLE[key].dash==="none"?undefined:EDGE_STYLE[key].dash}/>
+                      <polygon points="12,2 20,5 12,8" fill={EDGE_STYLE[key].color}/>
+                    </svg>
+                    <span style={{ fontStyle:"italic", fontSize:9.5, color:EDGE_STYLE[key].color, fontWeight:key==="linkedTo"?700:400 }}>{label}</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{ padding:"10px 14px", marginTop:"auto" }}>
+                <div style={{ fontSize:9, color:"#94a3b8", lineHeight:1.9, fontStyle:"italic" }}>Drag · Scroll to zoom<br/>Click node type to explore<br/>Click node for properties</div>
+              </div>
+            </div>
+          )}
+
+          <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden" }}>
+            <div style={{ padding:"9px 18px", background:"rgba(241,245,249,0.97)", borderBottom:"1px solid #cbd5e1", display:"flex", alignItems:"center", justifyContent:"space-between", flexShrink:0 }}>
+              <div>
+                <span style={{ fontWeight:700, fontSize:13.5, color:"#0f172a" }}>MAI-T1D · Data Traceability & Model Governance</span>
+                <span style={{ marginLeft:10, fontSize:10, color:"#64748b", fontFamily:"monospace" }}>HPAP scRNA-seq · W3C PROV · Knowledge Graph</span>
+              </div>
+              <div style={{ display:"flex", gap:5 }}>
+                {[["#3b82f6",`${NODES.length} nodes`],["#10b981",`${EDGES.length} edges`],["#f43f5e","Dataset Card ↔ Model Card"]].map(([c,l]) => (
+                  <span key={l} style={{ fontSize:9.5, padding:"2px 7px", borderRadius:3, background:c+"12", color:c, border:`1px solid ${c}40`, fontFamily:"monospace" }}>{l}</span>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ padding:"7px 16px", background:"#fff", borderBottom:"1px solid #e2e8f0", display:"flex", gap:6, alignItems:"center", flexShrink:0 }}>
+              <span style={{ fontSize:9.5, color:"#94a3b8", fontFamily:"monospace", marginRight:4 }}>VIEW:</span>
+              {modeButtons.map(m => (
+                <button key={m.id} onClick={()=>{ setMode(m.id); setActiveFilter(null); setSelected(null); setStorySelected(null); setTypeSelected(null); }}
+                  style={{ fontSize:10.5, fontFamily:"Georgia, serif", padding:"5px 14px", borderRadius:5, cursor:"pointer",
+                    border:`1px solid ${mode===m.id?(m.id==="impact"?"#f43f5e":"#3b82f6"):"#e2e8f0"}`,
+                    background:mode===m.id?(m.id==="impact"?"#fff1f2":"#eff6ff"):"#f8fafc",
+                    color:mode===m.id?(m.id==="impact"?"#9f1239":"#1d4ed8"):"#475569",
+                    fontWeight:mode===m.id?700:400, transition:"all 0.15s" }}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div ref={wrapRef} style={{ flex:1, overflow:"hidden", display:"flex" }}>
+              {mode==="story"  && <StoryView onSelectStep={setStorySelected} />}
+              {mode==="impact" && <ImpactView />}
+              {mode==="full"   && <svg ref={svgRef} style={{ width:"100%", height:"100%", display:"block" }} />}
+            </div>
+          </div>
+
+          {(mode==="story"||mode==="full") && (
+            <div style={{ width:272, borderLeft:"1px solid #cbd5e1", background:"#fff", display:"flex", flexDirection:"column", flexShrink:0, overflowY:"auto" }}>
+
+              {typeSelected && !selected && !storySelected && (() => {
+                const t   = TYPE[typeSelected];
+                const info = TYPE_INFO[typeSelected];
+                if (!t || !info) return null;
+                return (
+                  <div style={{ padding:15 }}>
+                    <div style={{ padding:"12px 14px", background:t.badge, border:`2px solid ${t.border}`, borderRadius:9, marginBottom:14, display:"flex", alignItems:"center", gap:12 }}>
+                      <span style={{ fontSize:28 }}>{t.icon}</span>
+                      <div>
+                        <div style={{ fontSize:8.5, fontWeight:700, letterSpacing:"0.12em", textTransform:"uppercase", color:t.text, marginBottom:3 }}>Node Type</div>
+                        <div style={{ fontSize:13, fontWeight:700, color:"#0f172a", lineHeight:1.3 }}>{t.label}</div>
+                      </div>
+                    </div>
+
+                    <div style={{ marginBottom:12, padding:"5px 10px", borderRadius:5, background:"#f0f9ff", border:"1px solid #bae6fd", fontSize:10, color:"#0c4a6e", fontStyle:"italic" }}>
+                      🔷 {info.prov}
+                    </div>
+
+                    <div style={{ marginBottom:14 }}>
+                      <div style={{ fontSize:9, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:6 }}>About</div>
+                      <div style={{ fontSize:10.5, color:"#374151", lineHeight:1.75, fontFamily:"Georgia, serif" }}>{info.description}</div>
+                    </div>
+
+                    <div style={{ marginBottom:14 }}>
+                      <div style={{ fontSize:9, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:6 }}>Key Metrics & Properties</div>
+                      <div style={{ display:"flex", flexDirection:"column", gap:3 }}>
+                        {info.metrics.map(({key,val}) => (
+                          <div key={key} style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", background:"#f8fafc", border:"1px solid #e2e8f0", borderRadius:5, padding:"4px 8px" }}>
+                            <span style={{ fontSize:9, color:"#64748b", fontFamily:"monospace", flexShrink:0, marginRight:8, paddingTop:1 }}>{key}</span>
+                            <span style={{ fontSize:10, color:"#1e293b", fontWeight:600, textAlign:"right", wordBreak:"break-word" }}>{val}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const ofType = NODES.filter(n => n.type === typeSelected);
+                      if (!ofType.length) return null;
+                      return (
+                        <div style={{ marginBottom:14 }}>
+                          <div style={{ fontSize:9, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:6 }}>
+                            Nodes of this type ({ofType.length})
+                          </div>
+                          {ofType.map(n => (
+                            <div key={n.id} onClick={()=>{ setSelected(n); setTypeSelected(null); setActiveFilter(null); }}
+                              style={{ display:"flex", alignItems:"center", gap:8, padding:"5px 8px", marginBottom:3, borderRadius:6, background:t.bg, border:`1px solid ${t.border}44`, cursor:"pointer" }}>
+                              <span style={{ fontSize:14 }}>{t.icon}</span>
+                              <span style={{ fontSize:10.5, fontWeight:700, color:t.text }}>{n.label.replace("\n"," ")}</span>
+                              <span style={{ marginLeft:"auto", fontSize:9, color:"#94a3b8" }}>→</span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+
+                    <div>
+                      <div style={{ fontSize:9, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:6 }}>References & Links</div>
+                      <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+                        {info.links.map(({label,url}) => (
+                          <a key={label} href={url} target="_blank" rel="noreferrer"
+                            style={{ display:"flex", alignItems:"center", gap:7, padding:"5px 9px", borderRadius:6, background:"#f8fafc", border:"1px solid #e2e8f0", textDecoration:"none", transition:"border-color 0.15s" }}
+                            onMouseEnter={e=>e.currentTarget.style.borderColor=t.border}
+                            onMouseLeave={e=>e.currentTarget.style.borderColor="#e2e8f0"}>
+                            <span style={{ fontSize:12 }}>🔗</span>
+                            <span style={{ fontSize:10.5, color:t.text, fontWeight:600 }}>{label}</span>
+                            <span style={{ marginLeft:"auto", fontSize:9, color:"#94a3b8", fontFamily:"monospace" }}>↗</span>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ marginTop:14, textAlign:"center" }}>
+                      <span onClick={()=>{ setTypeSelected(null); setActiveFilter(null); }}
+                        style={{ fontSize:9.5, color:"#94a3b8", cursor:"pointer", fontStyle:"italic", textDecoration:"underline" }}>
+                        Clear selection
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {(detailData && (selected || storySelected)) && (
+                <div style={{ padding:15 }}>
+                  {(() => {
+                    const t = TYPE[detailData.type];
+                    if (!t) return null;
+                    return (
+                      <div style={{ padding:"11px 12px", background:t.badge, border:`1.5px solid ${t.border}`, borderRadius:8, marginBottom:14, display:"flex", alignItems:"center", gap:10 }}>
+                        <span style={{ fontSize:24 }}>{t.icon}</span>
+                        <div>
+                          <div style={{ fontSize:9, fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", color:t.text, marginBottom:2 }}>{t.label}</div>
+                          <div style={{ fontSize:12.5, fontWeight:700, color:"#0f172a", lineHeight:1.3 }}>{detailData.label?.replace("\n"," ")}</div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  <div style={{ fontSize:9, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:7 }}>Properties</div>
+                  <div style={{ display:"flex", flexDirection:"column", gap:3, marginBottom:14 }}>
+                    {Object.entries(detailData.detail).map(([k,v]) => (
+                      <div key={k} style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", background:"#f8fafc", border:"1px solid #e2e8f0", borderRadius:5, padding:"4px 8px" }}>
+                        <span style={{ fontSize:9.5, color:"#64748b", fontFamily:"monospace", flexShrink:0, marginRight:8 }}>{k}</span>
+                        <span style={{ fontSize:10.5, color:"#1e293b", fontWeight:600, textAlign:"right", wordBreak:"break-word" }}>{v}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {mode==="full" && connEdges.length>0 && (
+                    <React.Fragment>
+                      <div style={{ fontSize:9, fontWeight:700, color:"#94a3b8", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:7 }}>Connections ({connEdges.length})</div>
+                      <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+                        {connEdges.map((e,i) => {
+                          const otherId = e.source===selected.id ? e.target : e.source;
+                          const dir = e.source===selected.id ? "→" : "←";
+                          const other = NODES.find(n=>n.id===otherId);
+                          const ec = EDGE_STYLE[e.label]?.color||"#aaa";
+                          return (
+                            <div key={i} onClick={()=>setSelected(other)}
+                              style={{ display:"flex", alignItems:"center", gap:6, background:"#f8fafc", border:`1px solid ${ec}44`, borderRadius:5, padding:"5px 8px", cursor:"pointer" }}>
+                              <span style={{ color:ec, fontStyle:"italic", fontSize:8.5, fontWeight:700, flexShrink:0 }}>{dir} {e.label}</span>
+                              <span style={{ fontSize:13 }}>{other&&TYPE[other.type].icon}</span>
+                              <span style={{ color:"#374151", fontSize:10.5, fontWeight:600 }}>{other?.label.replace("\n"," ")}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </React.Fragment>
+                  )}
+                </div>
+              )}
+
+              {!typeSelected && !selected && !storySelected && (
+                <div style={{ flex:1, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:8, color:"#94a3b8", textAlign:"center", padding:24 }}>
+                  <div style={{ fontSize:34, opacity:0.25 }}>🔬</div>
+                  <div style={{ fontSize:12, fontWeight:700, color:"#64748b" }}>
+                    {mode==="story" ? "Click any step" : "Click a node or legend"}
+                  </div>
+                  <div style={{ fontSize:10.5, lineHeight:1.9, fontStyle:"italic", color:"#94a3b8" }}>
+                    Click a <strong style={{color:"#374151"}}>node type</strong> in the legend<br/>
+                    to see its description, metrics,<br/>
+                    and reference links.<br/><br/>
+                    Click a <strong style={{color:"#374151"}}>graph node</strong><br/>
+                    to inspect its properties.
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ─── RENDER ─────────────────────────────────────────────────────────────────
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
